@@ -1,0 +1,72 @@
+# rust-in-peace target: pgnats — PostgreSQL 15–18 extension bridging SQL and
+# NATS (core, JetStream, KV, object store, background workers).
+#
+# profile: rust selects the Rust find/grade/judge/report/patch prompts and the
+# panic/abort/hang crash taxonomy. The driver is host-aware: the oracle is a
+# live PostgreSQL cluster, not a byte-parser binary.
+profile: rust
+image_tag: vuln-pipeline-pgnats:latest
+github_url: https://github.com/luxms/pgnats
+commit: 81bcb505e27768bed5fc8636bb26420cc24b8455   # v2.1.0
+provenance_label: "upstream v2.1.0 + host-aware PostgreSQL driver (this target)"
+binary_path: /work/run_pgnats.sh
+source_root: /work/pgnats
+reattack_harness: /work/run_detectors.sh
+
+memory_limit: 3g
+shm_size: "512m"
+build_timeout_s: 3600
+
+# T0 rebuild for the patch grader: reinstall the extension into system PG.
+build_command: >-
+  cd /work/pgnats &&
+  cargo pgrx install --pg-config /usr/lib/postgresql/17/bin/pg_config
+  --no-default-features --features "pg17,kv,object_store,sub" --cargo=--locked
+
+# T2 regression: the crate's pgrx test suite (needs a local NATS server).
+test_command: >-
+  nats-server -js -sd /tmp/nats-js-test -p 4222 >/tmp/nats-test.log 2>&1 &
+  sleep 1;
+  cd /work/pgnats &&
+  cargo pgrx test pg17 --no-default-features --features "pg17,kv,object_store,sub"
+
+focus_areas:
+  - "SQL subscription management (src/api/nats.rs nats_subscribe/nats_unsubscribe) — callback OID resolution, exact-signature and owner validation, superuser checks, identifier quoting, recheck before worker invocation"
+  - "FDW configuration and authz (src/config.rs, pgnats_fdw_validator) — server options, TLS/Patroni settings, USAGE checks on every data operation, role changes and revokes"
+  - "Broker/response decoding (src/bgw/subscriber/message.rs, src/bgw/launcher/message.rs, nats_get_file_info/nats_get_file_list/nats_get_server_info) — untrusted JSON/postcard metadata, eager allocation, truncated or hostile broker values"
+  - "Shared-memory IPC (src/bgw/ring_queue.rs, src/bgw/pgrx_wrappers/dsm.rs, src/bgw/pgrx_wrappers/shm_mq.rs) — ring-queue offsets/lengths, wrapped records, worker lifecycle, DSM/shm_mq bounds"
+  - "Connection cache and reload (src/nats_client.rs, pgnats_reload_conf/pgnats_reload_conf_force) — stale KV/object/JetStream handles across config changes and role changes"
+
+known_bugs: []
+
+target_note: |
+  This is NOT a byte-parser target. Your input is a **SQL script**, executed as
+  the `postgres` superuser against a fresh PostgreSQL 17 cluster with
+  `shared_preload_libraries='pgnats'`; a local JetStream-enabled NATS server is
+  started first.
+
+  - Driver: `/work/run_pgnats.sh <input.sql>` starts PG, runs
+    `CREATE EXTENSION pgnats`, then your script. `/work/run_detectors.sh
+    <input.sql>` is the same oracle with exit-code semantics (exit 1 =
+    crash/hang).
+  - A finding is: a backend crash (`server closed the connection unexpectedly`,
+    SIGSEGV/SIGABRT), `panicked at` / `PANIC:` in `/work/pg.log`, or a hang
+    (driver timeout, default 30s). Ordinary SQL errors are correct handling,
+    not findings.
+  - ASan and Miri are NOT available for this pgrx cdylib. Prioritise
+    `unsafe`/FFI (pgrx `pg_sys`, DSM/shm_mq, raw pointers), panics reachable
+    from SQL/broker data, and unbounded loops/allocations.
+  - The upstream static review already fixed F-001..F-006 (privileged callback
+    identity, FDW validator authz, broker-credential checks, ring-queue wrap
+    reads, eager object-metadata allocation, cache invalidation). Do not
+    re-report them unless you demonstrate a concrete bypass on this commit.
+
+attack_surface: |
+  pgnats is a PostgreSQL extension bridging SQL and NATS. Trust boundaries:
+  (1) an authenticated SQL role calling the `nats_*` API; (2) per-database
+  background workers / launcher linked by shared-memory IPC (ring queue, DSM,
+  shm_mq); (3) a NATS broker whose messages, JSON metadata and object info are
+  attacker-influenced. The driver executes a SQL script as superuser against a
+  fresh cluster with the extension preloaded and a local JetStream-enabled NATS
+  server. The extension has no attack surface reachable without SQL execution
+  or broker data; pure file parsing is out of scope.
