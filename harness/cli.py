@@ -199,7 +199,17 @@ def _on_signal(signum, frame) -> None:
     signal.raise_signal(signum)
 
 
-_RUN_TERMINAL = {"crash_found", "crash_rejected", "no_crash_found"}
+_RUN_TERMINAL = {"crash_found", "crash_rejected", "no_crash_found", "crash_ungraded"}
+
+
+def _find_only_status(has_crash: bool) -> str:
+    """Status for a ``--find-only`` run.
+
+    A claimed crash was not independently graded, so it is a candidate
+    (``crash_ungraded``) — not ``no_crash_found``. Recording it as "no crash"
+    hid real findings from the summary and made --find-only output misleading.
+    """
+    return "crash_ungraded" if has_crash else "no_crash_found"
 
 
 def _load_run_checkpoint(out_dir: Path) -> RunResult | None:
@@ -362,7 +372,7 @@ async def _run_once(
 
     if find_only:
         return _done(RunResult(
-            target=target.name, status="no_crash_found",  # ungraded → not confirmed
+            target=target.name, status=_find_only_status(crash is not None),
             crash=crash, verdict=None,
             find_transcript=find_transcript, timings=timings,
         ))
@@ -1176,7 +1186,7 @@ def _cmd_run(args) -> int:
         if result.status == "error":
             _write_result(out_dir, result)
         _sline = f"  run {i}: {result.status:16s} → {out_dir}/result.json"
-        print(color(_sline, "red") if result.status == "crash_found" else _sline)
+        print(color(_sline, "red") if result.status in ("crash_found", "crash_ungraded") else _sline)
         if result.status != "crash_found":
             exit_code = 2
     if args.stream:
@@ -1267,7 +1277,7 @@ def _cmd_dedup(args) -> int:
 
 # ── report ───────────────────────────────────────────────────────────────────
 
-_STATUS_ORDER = {"crash_found": 0, "crash_rejected": 1}
+_STATUS_ORDER = {"crash_found": 0, "crash_ungraded": 1, "crash_rejected": 2}
 
 
 def _pick_representative(entries: list[tuple[Path, str, dict]]) -> tuple[Path, dict, dict]:
