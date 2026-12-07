@@ -94,7 +94,12 @@ async def run_grade(
         )
 
     # Fresh agent container from the SAME image — find-agent never touched it.
-    with sandbox.agent_container(target.image_tag, container_name, agent_env) as container:
+    # Honor the target's resource limits (find.py does the same); a DB-extension
+    # target can need a different shm size than the default.
+    with sandbox.agent_container(
+        target.image_tag, container_name, agent_env,
+        memory=target.memory_limit, shm_size=target.shm_size,
+    ) as container:
         # Only the PoC bytes cross the boundary. Substitute the path: the
         # find-agent saved to some arbitrary path; we write to a fixed one.
         docker_ops.write_file(container, "/tmp/poc.bin", crash.poc_bytes)
