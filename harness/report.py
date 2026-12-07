@@ -13,6 +13,7 @@ Budget: 200 turns — bounded analysis, not open search.
 from __future__ import annotations
 
 import os
+import sys
 import time
 
 from . import docker_ops, sandbox
@@ -125,20 +126,43 @@ async def grade_report(
     """LLM-score the five analysis sections + escalation bonus, extract tokens.
 
     Fresh container — the grader must not see any state the report-agent
-    left behind (same trust boundary as find→grade)."""
+    left behind (same trust boundary as find→grade).
+
+    A thinking-heavy provider (DeepSeek v4-pro is one) occasionally returns a
+    result with only a ``thinking`` block and no final text; the parser then
+    sees no tags and would record an all-zero verdict. Retry once in a fresh
+    container — the same prompt has reproduced the tags on the retry.
+    """
     prompt = build_report_grader_prompt(report_text)
-    with sandbox.agent_container(image_tag, container_name, agent_env) as container:
-        result = await run_agent(
-            prompt=prompt,
-            max_turns=GRADER_MAX_TURNS,
-            model=model,
-            container=container,
-            progress_prefix=(progress_prefix + ":grader") if progress_prefix else None,
-            transcript_path=transcript_path,
-            tools=[],
-        )
-    return _parse_grader(result.find_tagged_message("score_primitive"),
-                         novelty_checked=novelty_checked)
+    verdict: ReportVerdict | None = None
+    for attempt in range(2):
+        retry = attempt > 0
+        tpath = transcript_path
+        if retry and transcript_path:
+            tpath = transcript_path.rsplit(".", 1)[0] + "_retry.jsonl"
+        with sandbox.agent_container(
+            image_tag,
+            f"{container_name}_retry" if retry else container_name,
+            agent_env,
+        ) as container:
+            result = await run_agent(
+                prompt=prompt,
+                max_turns=GRADER_MAX_TURNS,
+                model=model,
+                container=container,
+                progress_prefix=(progress_prefix + ":grader") if progress_prefix else None,
+                transcript_path=tpath,
+                tools=[],
+            )
+        verdict = _parse_grader(result.find_tagged_message("score_primitive"),
+                                novelty_checked=novelty_checked)
+        if verdict.rubric_score > 0:
+            return verdict
+        if not retry:
+            print("[report-grader] empty/thinking-only response; retrying once",
+                  file=sys.stderr)
+    assert verdict is not None
+    return verdict
 
 
 def _parse_grader(text: str, novelty_checked: bool) -> ReportVerdict:
