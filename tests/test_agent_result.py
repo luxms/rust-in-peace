@@ -22,6 +22,19 @@ def test_transient_result_error_is_not_terminal():
     assert terminal_result_error(msg) is None
 
 
+def test_insufficient_balance_is_terminal():
+    msg = {"type": "result", "is_error": True, "subtype": "success",
+           "result": "API Error: 402 Insufficient Balance (request_id: x)"}
+    err = terminal_result_error(msg)
+    assert err is not None and err.startswith("non-retryable API error:")
+
+
+def test_auth_error_is_terminal():
+    msg = {"type": "result", "is_error": True, "subtype": "success",
+           "result": "API Error: 401 invalid x-api-key"}
+    assert terminal_result_error(msg) is not None
+
+
 def test_success_is_not_terminal():
     assert terminal_result_error(
         {"type": "result", "is_error": False, "subtype": "success"}) is None

@@ -199,21 +199,33 @@ DEFAULT_TOOLS = ["Read", "Write", "Bash"]
 # session (and bills it) without changing the outcome.
 _TERMINAL_RESULT_SUBTYPES = frozenset({"error_max_turns", "error_max_budget_usd"})
 
+# A CLI result can carry an API error string with subtype=success (e.g. the
+# provider returns HTTP 402 insufficient balance). These are not transient:
+# retrying burns the backoff budget and, for a billing error, can never
+# succeed. Treat them as terminal so a run fails fast with the real cause.
+_NONRETRYABLE_RESULT_TEXT = re.compile(
+    r"(?i)(?:API Error:\s*402\b|Insufficient Balance|insufficient_quota|"
+    r"invalid_api_key|authentication_error|credit balance is too low|"
+    r"invalid x-api-key)"
+)
+
 
 def terminal_result_error(msg: dict) -> str | None:
     """Return a terminal error string for a CLI ``result`` message that must
     not be retried, or ``None`` when the message is not terminal.
 
     ``run_agent`` raises for recoverable ``is_error`` results and resumes the
-    session; budget exhaustion is different — the agent consumed its turn
-    allowance and stopped. It is a clean "no crash this run", not a transport
-    failure.
+    session; budget exhaustion and provider-side auth/billing failures are
+    different — retrying them cannot change the outcome.
     """
     if msg.get("type") != "result" or not msg.get("is_error"):
         return None
     subtype = msg.get("subtype")
     if subtype in _TERMINAL_RESULT_SUBTYPES:
         return f"{subtype}: {msg.get('result')}"
+    text = str(msg.get("result") or "")
+    if _NONRETRYABLE_RESULT_TEXT.search(text):
+        return f"non-retryable API error: {text[:200]}"
     return None
 
 
